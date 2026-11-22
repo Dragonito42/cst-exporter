@@ -17,6 +17,25 @@ COMPONENTS = {
     "phi": (5, r"$\phi$ component (dBi)"),
 }
 
+TEX_PREAMBLE = r"""\usepackage{amsmath}
+                \usepackage{amssymb}
+                \usepackage{siunitx}
+                \sisetup{
+                    detect-all,
+                    output-decimal-marker={.},
+                    group-separator={},
+                    number-unit-separator={~},
+                    inter-unit-product=\ensuremath{{}\cdot{}},
+                    exponent-product = \cdot, 
+                    output-product = \cdot
+                }
+                
+                \DeclareSIUnit{\belmilliwatt}{Bm}
+                \DeclareSIUnit{\beltocarrier}{Bc}
+                \DeclareSIUnit{\dBm}{\deci\belmilliwatt}
+                \DeclareSIUnit{\dBc}{\deci\beltocarrier}
+                """
+
 
 def load_grid(path, column):
     """Read the eight-column export, independently of row ordering."""
@@ -104,7 +123,9 @@ def main(argv=None):
     # implicit downsampling and keeping every surface patch as a vector path.
     face_values = (clipped[:-1, :-1] + clipped[1:, :-1] + clipped[:-1, 1:] + clipped[1:, 1:]) / 4
     with plt.rc_context({"font.family": "serif", "font.size": 9, "text.usetex": not args.no_tex,
-                         "pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none"}):
+                         "pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none",
+                         "text.latex.preamble": TEX_PREAMBLE}):
+        
         width = args.width_pt / 72.27
         fig = plt.figure(figsize=(width, width * 0.82))
         ax = fig.add_axes([0.00, 0.03, 0.80, 0.94], projection="3d")
