@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import sys
+import os
 
 import matplotlib
 matplotlib.use("Agg")
@@ -10,12 +11,15 @@ import matplotlib.pyplot as plt
 from matplotlib import cm, colors
 import numpy as np
 
+tex_bin = "/usr/local/texlive/2025/bin/x86_64-linux"  # à adapter
+os.environ["PATH"] = tex_bin + os.pathsep + os.environ["PATH"]
 
 COMPONENTS = {
-    "directivity": (2, r"Directivity (dBi)"),
-    "theta": (3, r"$\theta$ component (dBi)"),
-    "phi": (5, r"$\phi$ component (dBi)"),
+                "directivity": (2, r"""Directivity [\si{\dB}i]"""),
+                "theta": (3, r"$\theta$ component [\si{\dB}i]"),
+                "phi": (5, r"$\phi$ component (dBi)"),
 }
+
 
 TEX_PREAMBLE = r"""\usepackage{amsmath}
                 \usepackage{amssymb}
@@ -85,6 +89,7 @@ def parser():
     p.add_argument("--elevation", type=float, default=25, help="View elevation in degrees")
     p.add_argument("--azimuth", type=float, default=-55, help="View azimuth in degrees")
     p.add_argument("--cmap", default="viridis", help="Matplotlib sequential colormap (default: %(default)s)")
+    p.add_argument("--upsample", type=int, default=1, metavar="N", help="Subdivide each angular interval N times using linear dB interpolation (default: %(default)s)")
     p.add_argument("--no-tex", action="store_true", help="Use Matplotlib's built-in text rendering instead of LaTeX")
     return p
 
@@ -100,6 +105,8 @@ def main(argv=None):
         p.error("--width-pt must be positive and finite")
     if not np.isfinite([args.elevation, args.azimuth]).all():
         p.error("view angles must be finite")
+    if args.upsample < 1:
+        p.error("--upsample must be at least 1")
     try:
         cmap = plt.get_cmap(args.cmap)
         column, label = COMPONENTS[args.component]
@@ -109,12 +116,32 @@ def main(argv=None):
 
     peak = float(value.max())
     floor = peak - args.dynamic_range
+    if args.upsample > 1:
+        # Interpolate dBi between the measured directions before clipping.
+        # Subdivide each theta interval separately (theta may be nonuniform).
+        fine_theta = np.concatenate([
+            np.linspace(a, b, args.upsample, endpoint=False)
+            for a, b in zip(theta[:-1], theta[1:])
+        ] + [theta[-1:]])
+        fine_phi = np.linspace(phi[0], phi[0] + 360, len(phi) * args.upsample, endpoint=False)
+        along_theta = np.array([np.interp(fine_theta, theta, row) for row in value])
+        # Close the phi circle for interpolation across the last/first seam.
+        value = np.array([
+            np.interp(fine_phi, np.r_[phi, phi[0] + 360], np.r_[col, col[0]])
+            for col in along_theta.T
+        ]).T
+        theta, phi = fine_theta, fine_phi
     # Shift clipped dBi to non-negative radius; radius is NOT linear power.
     clipped = np.clip(value, floor, peak)
     radius = (clipped - floor) / args.dynamic_range
+    # Rows are phi and columns are theta. Append the first phi row at phi+360
+    # so plot_surface also draws the faces across the periodic azimuth seam.
     theta_grid, phi_grid = np.meshgrid(np.deg2rad(theta), np.deg2rad(np.r_[phi, phi[0] + 360]))
     radius = np.vstack((radius, radius[0]))
     clipped = np.vstack((clipped, clipped[0]))
+    # Antenna spherical convention: theta is measured from +z, and phi is
+    # measured in the xy plane from +x toward +y. These are 3D coordinates,
+    # not yet the 2D projection that appears on the page.
     x = radius * np.sin(theta_grid) * np.cos(phi_grid)
     y = radius * np.sin(theta_grid) * np.sin(phi_grid)
     z = radius * np.cos(theta_grid)
@@ -126,29 +153,38 @@ def main(argv=None):
                          "pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none",
                          "text.latex.preamble": TEX_PREAMBLE}):
         
+
+        
+        
         width = args.width_pt / 72.27
         fig = plt.figure(figsize=(width, width * 0.82))
+        # mplot3d projects the 3D surface onto the 2D PDF/SVG page using
+        # Matplotlib's default perspective camera. The polygon colors encode
+        # the clipped dBi values, not their distance from the camera.
         ax = fig.add_axes([0.00, 0.03, 0.80, 0.94], projection="3d")
         ax.plot_surface(x, y, z, facecolors=cmap(norm(face_values)), rstride=1, cstride=1,
-                        linewidth=0, antialiased=False, shade=False)
+                        linewidth=0, antialiased=False, shade=False,alpha=1)
         ax.set(xlim=(-1, 1), ylim=(-1, 1), zlim=(-1, 1))
+        # Equal limits and box aspect keep x, y, and z on the same scale.
+        # Elevation is above the xy plane; azimuth rotates around z from +x.
+        # These camera angles do not change the data or its spherical angles.
         ax.set_box_aspect((1, 1, 1))
         ax.view_init(elev=args.elevation, azim=args.azimuth)
         ax.set_xticks([]); ax.set_yticks([]); ax.set_zticks([])
         ax.grid(False)
         for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-            axis.pane.set_visible(False)
+            axis.pane.set_visible(True)
             axis.line.set_color((0, 0, 0, 0))
         # A separate triad makes the orientation visible without implying that
         # the bounding box is a physical coordinate scale.
-        triad = fig.add_axes([0.03, 0.04, 0.20, 0.20], projection="3d")
-        triad.view_init(elev=args.elevation, azim=args.azimuth)
-        triad.set(xlim=(0, 1.25), ylim=(0, 1.25), zlim=(0, 1.25))
-        triad.set_box_aspect((1, 1, 1))
-        triad.set_axis_off()
-        for vector, name in (((1, 0, 0), "$x$"), ((0, 1, 0), "$y$"), ((0, 0, 1), "$z$")):
-            triad.quiver(0, 0, 0, *vector, color="black", linewidth=0.7, arrow_length_ratio=0.18)
-            triad.text(*(1.18 * np.array(vector)), name, fontsize=8)
+        #triad = fig.add_axes([0.03, 0.04, 0.20, 0.20], projection="3d")
+        #triad.view_init(elev=args.elevation, azim=args.azimuth)
+        #triad.set(xlim=(0, 1.25), ylim=(0, 1.25), zlim=(0, 1.25))
+        #triad.set_box_aspect((1, 1, 1))
+        #triad.set_axis_off()
+        #for vector, name in (((1, 0, 0), "$x$"), ((0, 1, 0), "$y$"), ((0, 0, 1), "$z$")):
+            # triad.quiver(0, 0, 0, *vector, color="black", linewidth=0.7, arrow_length_ratio=0.18)
+            # triad.text(*(1.18 * np.array(vector)), name, fontsize=8)
         cax = fig.add_axes([0.83, 0.20, 0.035, 0.60])
         bar = fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax)
         bar.set_label(label)
